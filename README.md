@@ -1,310 +1,453 @@
-# eShop - Enterprise Microservices Platform (.NET 10)
+# 🛒 eShop — Cloud-Native Microservices Learning Lab (.NET 10)
 
-Enterprise-grade, cloud-native, event-driven eCommerce platform built with .NET 10, MassTransit, RabbitMQ, Docker, and SQL Server.
+A hands-on distributed systems engineering repository built from scratch to master **Microservices Architecture**, **RabbitMQ & MassTransit**, **Docker**, and **Kubernetes** using **.NET 10**, **C# 14**, **YARP API Gateway**, **Dapper**, and **SQL Server 2022** across **45 modular projects**.
+
+---
+
+## 🎯 Core Learning Pillars & Hands-On Goals
+
+| Pillar | Technologies | What This Repository Practices |
+| :--- | :--- | :--- |
+| **1. Microservices Architecture** | .NET 10, YARP, Dapper, SQL Server | Bounded contexts, Database-per-Service isolation (9 DBs), YARP reverse-proxy routing, Correlation IDs, and Optimistic Concurrency (`ROWVERSION`). |
+| **2. Event-Driven Messaging** | RabbitMQ, MassTransit | Asynchronous publish/subscribe choreography, incremental retries, dead-letter queues, and the **Transactional Outbox Pattern** (`t_outbox_event`). |
+| **3. Containerization** | Docker, Docker Compose | Multi-stage `.NET` Dockerfiles, isolated container bridge networks (`eshop.mesh`), persistent SQL volumes, and sequential port mapping. |
+| **4. Container Orchestration** | Kubernetes (`k8s`) | Service Deployments, `ClusterIP`/`LoadBalancer` services, `ConfigMap`, `Secret`, readiness/liveness probes (`/healthz`), and horizontal pod scaling. |
 
 ---
 
-# 💡 The Golden Rules of Microservices
+## 📑 Table of Contents
 
-Building a production-grade distributed architecture requires a shift in mindset from traditional monolithic thinking. To maintain system uptime, data integrity, and engineering velocity, your architecture must strictly follow these **5 Golden Rules**:
+1. [The 5 Golden Rules of Microservices](#-the-5-golden-rules-of-microservices)
+2. [Introduction & Architectural Vision](#1-introduction--architectural-vision)
+3. [Technology Stack](#2-technology-stack)
+4. [Database Design & Isolation Matrix](#3-database-design--isolation-matrix)
+5. [Solution Architecture & Project Layout (45 Projects)](#4-solution-architecture--project-layout-45-projects)
+6. [Event-Driven Messaging (RabbitMQ & MassTransit)](#5-event-driven-messaging-rabbitmq--masstransit)
+7. [Docker & Local Orchestration Topology](#6-docker--local-orchestration-topology)
+8. [Docker & Kubernetes (`Deployment/`) Learning Blueprint](#7-docker--kubernetes-deployment-learning-blueprint)
 
 ---
+
+## 💡 The 5 Golden Rules of Microservices
+
+Building a production-grade distributed architecture requires a shift in mindset from traditional monolithic thinking. To maintain system uptime, data integrity, and engineering velocity, this architecture strictly enforces **5 Golden Rules**:
 
 ### 1. Database Per Service (Strict Data Isolation)
-* **The Rule:** Each microservice **must** completely own its own database (`eShop_OrderDb`, `eShop_InventoryDb`, etc.). 
-* **The Constraint:** A microservice is strictly forbidden from directly connecting to, querying, or modifying another service’s database tables. 
-* **Why it matters:** Direct cross-database joins create hard-coupling. If the Product team changes a column schema, it breaks the Order Service instantly. Data synchronization between services must happen *only* via public APIs or asynchronous integration events.
-
----
+* **The Rule:** Each microservice **must** completely own its own database (`eShop_OrderDb`, `eShop_InventoryDb`, etc.).
+* **The Constraint:** A microservice is strictly forbidden from directly connecting to, querying, or modifying another service's database tables.
+* **Why it matters:** Direct cross-database joins create tight coupling. If the Product team changes a column schema, it breaks the Order Service instantly. Data synchronization between services happens *only* via public APIs or asynchronous integration events.
 
 ### 2. Asynchronous Event-Driven Communication over HTTP
-* **The Rule:** Use message brokers (**RabbitMQ** via **MassTransit**) for cross-service transactions and downstream notifications. Avoid synchronous chaining (`Service A` calling `Service B` calling `Service C` over HTTP).
+* **The Rule:** Use message brokers (**RabbitMQ** via **MassTransit**) for cross-service transactions and downstream notifications. Avoid synchronous chaining (`Service A` → `Service B` → `Service C` over HTTP).
 * **The Constraint:** Use HTTP/HTTPS (via **YARP API Gateway**) *only* for direct client-to-backend ingress requests or quick data lookups.
-* **Why it matters:** Synchronous HTTP chains introduce cascading runtime failures. If the `NotificationService` goes offline or gets slow, it blocks the `PaymentService`, which in turn locks up checkout execution in the `OrderService`. Asynchronous queuing shields your system from network ripples.
-
----
+* **Why it matters:** Synchronous HTTP chains introduce cascading runtime failures. If `NotificationService` goes offline or slows down, it will not block `PaymentService` or lock up checkout execution in `OrderService`.
 
 ### 3. Centralized Ingress (The API Gateway Pattern)
 * **The Rule:** Frontend clients (React, Mobile apps) must communicate **exclusively** with a single entry point: the **YARP API Gateway**.
-* **The Constraint:** Frontend clients must never talk directly to individual backend microservices or expose their internal port blocks.
-* **Why it matters:** The Gateway handles cross-cutting concerns globally—such as centralizing CORS management, appending Correlation IDs, executing request rate-limiting, and managing routing paths. This keeps individual services clean, secure, and easily swap-able behind the firewall.
-
----
+* **The Constraint:** Frontend clients never talk directly to individual backend microservices or expose their internal port ranges.
+* **Why it matters:** The Gateway centralizes cross-cutting concerns—CORS policies, Correlation ID propagation, rate limiting, and reverse-proxy routing—keeping downstream services clean and isolated behind the firewall.
 
 ### 4. Protect Against the "Dual Write" Fallacy
-* **The Rule:** Never write to a local database and publish an event to a message broker in the same standard code block without safety guarantees. You must use the **Transactional Outbox Pattern**.
-* **The Constraint:** Persist the integration event inside your microservice's local database (e.g., `t_outbox_event`) within the exact same atomic transaction scope (`IUnitOfWork`) as your business data. 
-* **Why it matters:** If your database successfully updates but your network blips right before sending the message to RabbitMQ, downstream services miss the change completely, leading to corrupted state values across your platform. A background publisher worker guarantees at-least-once message delivery.
-
----
+* **The Rule:** Never write to a local database and publish an event to a message broker in the same standard code block without atomic guarantees. Always use the **Transactional Outbox Pattern**.
+* **The Constraint:** Persist the integration event inside the microservice's local database (`t_outbox_event`) within the exact same atomic transaction scope (`IUnitOfWork`) as your business data.
+* **Why it matters:** If the database commits right before a transient RabbitMQ network drop, downstream services miss the event and data drifts out of sync. A background outbox worker guarantees **at-least-once** message delivery.
 
 ### 5. Design for Concurrency and Eventual Consistency
-* **The Rule:** Accept that data across distributed systems will be **eventually consistent**, and enforce defensive multi-user protections at the storage tier using **Optimistic Concurrency Control**.
-* **The Constraint:** High-traffic services like inventory management must utilize row tracking mechanisms (such as SQL Server `ROWVERSION` byte tokens) inside your update filters (`WHERE [f_row_version] = @f_row_version`).
-* **Why it matters:** In a microservices architecture, multiple instances of the same service run in parallel. Without database-level version verification checks, concurrent orders placed at the exact same millisecond will overwrite each other's updates, creating race conditions, negative balances, and data corruption.
+* **The Rule:** Accept that data across distributed systems is **eventually consistent**, and enforce defensive concurrency protections at the storage tier using **Optimistic Concurrency Control**.
+* **The Constraint:** High-traffic services such as `InventoryService` enforce row-version checks using SQL Server `ROWVERSION` byte tokens inside update filters (`WHERE [f_row_version] = @f_row_version`).
+* **Why it matters:** Multiple service instances running in parallel can process concurrent orders at the exact same millisecond. Version verification prevents lost updates, race conditions, and negative stock balances.
+---
 
-# 1. Introduction & Architectural Vision
+## 1. Introduction & Architectural Vision
 
-**eShop** is a complete reference blueprint implementation for building production-ready distributed systems using modern .NET technologies. The platform emphasizes true runtime decoupling, high data safety guarantees, and predictable performance layouts designed to mimic modern transactional scaling requirements.
+**eShop** is a hands-on reference blueprint for practicing distributed systems engineering in modern .NET. The platform emphasizes runtime decoupling, transactional data safety, and high-throughput SQL persistence.
 
-### Core Architectural Principles
-* **Microservices Design Pattern:** Highly cohesive, loosely coupled domain spaces with dedicated databases per service to prevent tight coupling.
-* **Asynchronous Message Broker:** Event-driven choreographies utilizing **RabbitMQ** through **MassTransit** to decouple microservice inter-communications.
-* **High-Throughput Data Persistence:** Lightweight ORM mapping with **Dapper** to enforce optimal query execution paths over SQL Server databases.
-* **Gateway Level Decoupling:** Centralized ingress routing, CORS policies, and structural route mapping managed cleanly via **YARP Reverse Proxy**.
-* **Hardened Concurrency Control:** System boundaries utilize **Optimistic Concurrency Control** via database row tokens to prevent race conditions during distributed operations.
+* **Domain-Aligned Microservices:** 9 cohesive bounded contexts with isolated SQL Server databases and standardized 5-project layering (`API`, `BusinessLogic`, `Database`, `Models`, `Tests`).
+* **Asynchronous Choreography:** Event-driven workflows powered by **MassTransit** and **RabbitMQ** with automatic retry policies and Transactional Outbox persistence.
+* **High-Throughput Persistence:** Lightweight **Dapper** data access paired with explicit SQL Server Database Projects (`.sqlproj`) and Unit of Work (`IUnitOfWork`) transaction management.
+* **Unified Edge Ingress:** Centralized routing, rate limiting, CORS, and Correlation ID injection via **YARP Reverse Proxy**.
 
 ---
 
-# 2. Technology Stack
+## 2. Technology Stack
 
-### Backend Core
-* **Framework:** .NET 10 (ASP.NET Core 10 Web API)
-* **Language:** C# 14
-* **Data Access:** Dapper (Lightweight High-Performance ORM)
-* **Primary Database:** Microsoft SQL Server 2022
-
-### Messaging & Service Integration
-* **Message Broker:** RabbitMQ (AMQP 0-9-1 Mesh Broker)
-* **Abstraction Bus:** MassTransit (Distributed Application Framework)
-* **API Gateway:** YARP (Yet Another Reverse Proxy)
-
-### Containerization & Environment
-* **Container Engine:** Docker Engine
-* **Local Orchestration:** Docker Compose
-
-### Observability & Quality Assurance
-* **Logging Framework:** Serilog
-* **Testing Engines:** xUnit, Moq
+| Layer / Concern | Technology |
+| :--- | :--- |
+| **Runtime & Language** | .NET 10 (ASP.NET Core 10 Web API), C# 14 |
+| **Data Access & Storage** | Dapper, Microsoft SQL Server 2022, SQL Server Database Projects (`.Database`) |
+| **Messaging & Event Bus** | RabbitMQ (AMQP 0-9-1), MassTransit |
+| **API Gateway & Routing** | YARP (Yet Another Reverse Proxy) |
+| **Containerization & Orchestration** | Docker Engine, Docker Compose, Kubernetes (`k8s`) |
+| **Observability & Testing** | Serilog, OpenTelemetry, Correlation ID Middleware, xUnit, Moq |
 
 ---
 
-# 3. Database Design & Isolation Matrix
+## 3. Database Design & Isolation Matrix
 
-To maintain pure domain encapsulation, every single microservice owns its structural database container instance completely. Direct cross-database joins or unauthorized connections are strictly prohibited. Inter-service data synchronization is driven exclusively via event messages.
+Every microservice owns its dedicated SQL Server database schema. Cross-database queries are prohibited; state synchronization occurs strictly via integration events.
 
 ```text
-  ┌─────────────────────────────────────────────────────────────┐
-  │                   eShop Distributed Mesh                    │
-  └─────────────────────────────────────────────────────────────┘
-          │                 │                 │                 │
-          ▼                 ▼                 ▼                 ▼
-   [eShop_AuthDb]   [eShop_CartDb]    [eShop_OrderDb]   [eShop_InventoryDb]
-   - Credentials    - Active Baskets  - Transactions    - Stock Records
-   - Tokens & Roles - Price Snapshots - Outbox Ledger   - Row Concurrency
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                        eShop Distributed Mesh                       │
+  └─────────────────────────────────────────────────────────────────────┘
+           │                  │                  │                  │
+           ▼                  ▼                  ▼                  ▼
+    [eShop_AuthDb]     [eShop_CartDb]     [eShop_OrderDb]   [eShop_InventoryDb]
+    - Credentials      - Active Baskets   - Order Ledger     - Stock Levels
+    - Tokens & Roles   - Price Snapshots  - Outbox Events    - ROWVERSION Locks
 ```
 
-| Database Namespace | Storage Context Engine | Concurrency Pattern | Core Tables |
+| Database Name | Owner Service | Concurrency Strategy | Core Tables |
 | :--- | :--- | :--- | :--- |
-| **`eShop_AuthDb`** | SQL Server (dbo) | Optimistic / Unique | `t_user_credentials`, `t_refresh_token`, `t_role`, `t_user_role` |
-| **`eShop_CartDb`** | SQL Server (dbo) | State-Replacement | `t_cart`, `t_cart_item` |
-| **`eShop_OrderDb`** | SQL Server (dbo) | Transactional Outbox | `t_order`, `t_order_item`, `t_order_history`, `t_outbox_event` |
-| **`eShop_InventoryDb`** | SQL Server (dbo) | **Optimistic (`ROWVERSION`)** | `t_inventory_stock`, `t_inventory_history` |
-| **`eShop_CustomerDb`** | SQL Server (dbo) | Standard Row State | `t_customer`, `t_customer_address` |
-| **`eShop_ProductDb`** | SQL Server (dbo) | Read-Heavy Optimizations | `t_product`, `t_product_category` |
-| **`eShop_PaymentDb`** | SQL Server (dbo) | Transactional Audit Ledger | `t_payment` |
-| **`eShop_ShippingDb`** | SQL Server (dbo) | State Tracking | `t_shipping_manifest`, `t_shipping_history` |
-| **`eShop_NotificationDb`** | SQL Server (dbo) | Append-Only Tracking | `t_notification_history` |
+| **`eShop_AuthDb`** | `AuthService` | Unique Constraints / Optimistic | `t_user_credentials`, `t_refresh_token`, `t_role`, `t_user_role` |
+| **`eShop_CartDb`** | `CartService` | State Replacement | `t_cart`, `t_cart_item` |
+| **`eShop_CustomerDb`** | `CustomerService` | Standard Row State | `t_customer`, `t_customer_address` |
+| **`eShop_InventoryDb`** | `InventoryService` | **Optimistic (`ROWVERSION`)** | `t_inventory_stock`, `t_inventory_history` |
+| **`eShop_NotificationDb`** | `NotificationService` | Append-Only Audit | `t_notification_history` |
+| **`eShop_OrderDb`** | `OrderService` | **Transactional Outbox** | `t_order`, `t_order_item`, `t_order_history`, `t_outbox_event` |
+| **`eShop_PaymentDb`** | `PaymentService` | Transactional Ledger | `t_payment` |
+| **`eShop_ProductDb`** | `ProductService` | Read-Optimized Indexing | `t_product`, `t_product_category` |
+| **`eShop_ShippingDb`** | `ShippingService` | State Machine Tracking | `t_shipping_manifest`, `t_shipping_history` |
 
-# 4. Solution Architecture Template
+### 🗺️ Entity-Relationship (ER) Diagrams by Bounded Context
 
-The application source code follows an explicit, repeatable architectural convention split cleanly by layer responsibilities across all sub-folders:
+> **Legend:** Solid lines (`||--o{`) represent physical SQL Server `FOREIGN KEY` constraints within the same database; dashed lines (`||..o{`) represent logical cross-service UUID links synchronized via MassTransit/RabbitMQ events.
 
-```text
-eShop Root Directory
-│
-├── 01. Gateways
-│   └── eShop.APIGateway                  # Edge Routing Engine
-│       ├── YARP Reverse Proxy
-│       ├── Cross-Origin Resource Sharing (CORS) Policy
-│       ├── Request Custom Routing
-│       ├── Rate Limiting Middleware
-│       ├── Correlation Id Propagation
-│       └── Request Telemetry Logging
-│
-├── 02. Services
-│   ├── AuthService                       # Identity Management Module
-│   │   ├── eShop.AuthService.API
-│   │   ├── eShop.AuthService.BusinessLogic
-│   │   ├── eShop.AuthService.Database
-│   │   ├── eShop.AuthService.Models
-│   │   └── eShop.AuthService.Tests
-│   │
-│   ├── CustomerService                   # Client Profiles Module
-│   │   ├── eShop.CustomerService.API
-│   │   ├── eShop.CustomerService.BusinessLogic
-│   │   ├── eShop.CustomerService.Database
-│   │   ├── eShop.CustomerService.Models
-│   │   └── eShop.CustomerService.Tests
-│   │
-│   ├── ProductService                    # Catalog Engine Module
-│   │   ├── eShop.ProductService.API
-│   │   ├── eShop.ProductService.BusinessLogic
-│   │   ├── eShop.ProductService.Database
-│   │   ├── eShop.ProductService.Models
-│   │   └── eShop.ProductService.Tests
-│   │
-│   ├── CartService                       # Shopper Basket Interaction Module
-│   │   ├── eShop.CartService.API
-│   │   ├── eShop.CartService.BusinessLogic
-│   │   ├── eShop.CartService.Database
-│   │   ├── eShop.CartService.Models
-│   │   └── eShop.CartService.Tests
-│   │
-│   ├── OrderService                      # Transaction Processing Module
-│   │   ├── eShop.OrderService.API
-│   │   ├── eShop.OrderService.BusinessLogic
-│   │   ├── eShop.OrderService.Database
-│   │   ├── eShop.OrderService.Models
-│   │   └── eShop.OrderService.Tests
-│   │
-│   ├── PaymentService                    # Financial Transaction Ledger Module
-│   │   ├── eShop.PaymentService.API
-│   │   ├── eShop.PaymentService.BusinessLogic
-│   │   ├── eShop.PaymentService.Database
-│   │   ├── eShop.PaymentService.Models
-│   │   └── eShop.PaymentService.Tests
-│   │
-│   ├── InventoryService                  # Warehouse Stock & Concurrency Module
-│   │   ├── eShop.InventoryService.API
-│   │   ├── eShop.InventoryService.BusinessLogic
-│   │   ├── eShop.InventoryService.Database
-│   │   ├── eShop.InventoryService.Models
-│   │   └── eShop.InventoryService.Tests
-│   │
-│   └── NotificationService               # Background Notification Bus Worker
-│       ├── eShop.NotificationService.Worker
-│       └── eShop.NotificationService.Tests
-│
-└── 03. Infrastructure
-    ├── eShop.Contracts                   # Shared Integration Contracts Boundary
-    │   ├── Common
-    │   │   ├── EventBase.cs
-    │   │   └── IntegrationEvent.cs
-    │   ├── Events
-    │   │   ├── CustomerRegisteredEvent.cs
-    │   │   ├── OrderSubmittedEvent.cs
-    │   │   ├── OrderPaidEvent.cs
-    │   │   ├── PaymentCompletedEvent.cs
-    │   │   ├── InventoryReservedEvent.cs
-    │   │   └── InventoryReleasedEvent.cs
-    │   └── Enums
-    │       ├── OrderStatus.cs
-    │       └── PaymentStatus.cs
-    │
-    ├── eShop.EventBus                    # MassTransit Integration Layer
-    │   ├── Extensions
-    │   │   └── EventBusRegistrationExtensions.cs
-    │   └── Serialization
-    │       └── JsonSerializerHelper.cs
-    │
-    ├── eShop.Shared                      # Shared Persistence Engine Components
-    │   ├── Common
-    │   │   ├── BaseModel.cs
-    │   │   ├── InvokeDataModel.cs
-    │   │   └── Result.cs
-    │   ├── Middleware
-    │   │   ├── ExceptionMiddleware.cs
-    │   │   └── CorrelationIdMiddleware.cs
-    │   ├── Extensions
-    │   │   └── SharedServiceExtensions.cs
-    │   ├── UnitOfWork
-    │   │   ├── IBaseRepository.cs
-    │   │   ├── IUnitOfWork.cs
-    │   │   └── UnitOfWork.cs
-    │   └── Logging
-    │       └── LogConstants.cs
-    │
-    └── eShop.Observability               # Diagnostic Instrumentation Layer
-        ├── OpenTelemetry
-        ├── Serilog Configuration
-        ├── HealthChecks Endpoint Maps
-        ├── Metrics Collectors
-        └── Tracing Tracers
+#### 1. Identity & Customer Contexts (`eShop_AuthDb` & `eShop_CustomerDb`)
+```mermaid
+erDiagram
+    t_user_credentials {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_customer_uid FK
+        nvarchar f_username UK
+        bit f_is_locked_out
+    }
+    t_role {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        nvarchar f_name UK
+    }
+    t_user_role {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_user_credentials_uid FK
+        uniqueidentifier f_role_uid FK
+    }
+    t_refresh_token {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_user_credentials_uid FK
+        nvarchar f_token UK
+        datetime2 f_expires_date
+        bit f_is_revoked
+    }
+    t_customer {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        nvarchar f_email UK
+        nvarchar f_fname
+        nvarchar f_lname
+    }
+    t_customer_address {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_customer_uid FK
+        nvarchar f_street
+        nvarchar f_city
+        nvarchar f_postal_code
+    }
+
+    t_user_credentials ||--o{ t_user_role : "assigned"
+    t_role ||--o{ t_user_role : "grants"
+    t_user_credentials ||--o{ t_refresh_token : "issues"
+    t_customer ||--o{ t_customer_address : "has"
+    t_customer ||..|| t_user_credentials : "logical f_customer_uid"
 ```
 
+#### 2. Catalog, Cart & Inventory Contexts (`eShop_ProductDb`, `eShop_CartDb` & `eShop_InventoryDb`)
+```mermaid
+erDiagram
+    t_product_category {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        nvarchar f_name UK
+    }
+    t_product {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_category_uid FK
+        nvarchar f_name
+        nvarchar f_sku UK
+        decimal f_price
+    }
+    t_cart {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_customer_uid UK
+    }
+    t_cart_item {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_cart_uid FK
+        uniqueidentifier f_product_uid
+        int f_quantity
+        decimal f_price_snapshot
+    }
+    t_inventory_stock {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_product_uid UK
+        int f_quantity
+        int f_reserved
+        rowversion f_row_version
+    }
 
-# 5. Implementation of RabbitMQ & MassTransit
-
-The asynchronous event layer is decoupled using **MassTransit over RabbitMQ**, featuring an event-driven choreography pattern to safely broadcast transactional side-effects across the network mesh.
-
-```text
- [Order Service]
-       │
- (Saves Outbox Row)
-       │
- [OutboxWorker] ───(Publish)───► [ RabbitMQ Exchange ]
-                                         │
-               ┌─────────────────────────┴────────────────────────┐
-               ▼                                                  ▼
-      [Cart Service Queue]                             [Notification Queue]
-    (Clears Customer Cart)                          (Dispatches Message Alert)
+    t_product_category ||--o{ t_product : "categorizes"
+    t_cart ||--o{ t_cart_item : "contains"
+    t_product ||..o{ t_cart_item : "logical f_product_uid"
+    t_product ||..|| t_inventory_stock : "logical f_product_uid"
 ```
 
-### Message Contract Routing Table
+#### 3. Order, Outbox, Payment & Shipping Contexts (`eShop_OrderDb`, `eShop_PaymentDb` & `eShop_ShippingDb`)
+```mermaid
+erDiagram
+    t_order {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_customer_uid
+        datetime2 f_order_date
+        decimal f_total_price
+        nvarchar f_status
+    }
+    t_order_item {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_order_uid FK
+        uniqueidentifier f_product_uid
+        int f_quantity
+        decimal f_unit_price
+    }
+    t_order_history {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_order_uid FK
+        nvarchar f_old_status
+        nvarchar f_new_status
+    }
+    t_outbox_event {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        nvarchar f_event_type
+        nvarchar f_payload
+        nvarchar f_status
+    }
+    t_payment {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_order_uid
+        decimal f_amount
+        nvarchar f_method
+        nvarchar f_status
+    }
+    t_shipping_manifest {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_order_uid UK
+        nvarchar f_carrier_name
+        nvarchar f_tracking_number
+        nvarchar f_shipping_status
+    }
+    t_shipping_history {
+        int f_iid PK
+        uniqueidentifier f_uid UK
+        uniqueidentifier f_shipping_manifest_uid FK
+        nvarchar f_old_status
+        nvarchar f_new_status
+        nvarchar f_status_location
+    }
 
-| Broadcast Integration Event | Trigger Origin Module | Registered Consumers | Cluster System Impact |
-| :--- | :--- | :--- | :--- |
-| **`OrderSubmittedEvent`** | `OrderService` | `CartService`, `NotificationService` | Clears active shopper cart state; queues validation alerts. |
-| **`OrderPaidEvent`** | `OrderService` | `NotificationService` | Dispatches invoice confirmation telemetry receipts. |
-| **`PaymentCompletedEvent`** | `PaymentService` | `NotificationService` | Triggers downstream package assembly and labels. |
-| **`CustomerRegisteredEvent`**| `CustomerService` | `NotificationService` | Dispatches platform introductory onboarding communications. |
-
-### Reliability & Resiliency Policies
-* **Message Retry:** All RabbitMQ configuration loops employ incremental retry rules (`Incremental(3, 5s, 5s)`) to handle transient database locks or network drops.
-* **Transactional Outbox:** The `OrderService` avoids direct bus dependency writes by saving payloads locally to `t_outbox_event` under a single shared transaction scope (`IUnitOfWork`). The `OutboxPublisherWorker` background service polls, dispatches, and marks rows as completed to guarantee **At-Least-Once Delivery**.
+    t_order ||--o{ t_order_item : "includes"
+    t_order ||--o{ t_order_history : "tracks"
+    t_order ||..o{ t_outbox_event : "atomic outbox"
+    t_order ||..o{ t_payment : "logical f_order_uid"
+    t_order ||..|| t_shipping_manifest : "logical f_order_uid"
+    t_shipping_manifest ||--o{ t_shipping_history : "logs transit"
+```
 
 ---
 
-# 6. Docker & Local Orchestration Topology
 
-The development infrastructure is mapped out with a **sequential port schema strategy** to keep YARP Gateway configurations clear and eliminate random port mapping issues during local development.
+## 4. Solution Architecture & Project Layout (45 Projects)
 
-### Network Topology Port Layout Matrix
+The `eShop` solution comprises **45 projects** organized cleanly across Edge Gateways, Shared Infrastructure, Deployment Manifests, and 9 Domain Microservices:
 
 ```text
-                          Inbound Internet Traffic (Port 7000)
-                                           │
-                                           ▼
-                               ┌──────────────────────┐
-                               │ YARP API Gateway Edge│
-                               └──────────────────────┘
-                                           │
-       ┌───────────────┬───────────────────┼───────────────┬───────────────┐
-       ▼               ▼                   ▼               ▼               ▼
-  Auth Service   Cart Service      Customer Service  Order Service   Inventory Service
-   Port 7010       Port 7020           Port 7030       Port 7050       Port 7040
+eShop Solution (45 Projects)
+│
+├── Deployment/                                # Dockerfiles, Docker Compose & Kubernetes manifests
+│
+├── Gateways/
+│   └── eShop.APIGateway                       # YARP Reverse Proxy, CORS, Rate Limiting & Correlation IDs
+│
+├── Infrastructure/
+│   ├── eShop.Contracts                        # Shared Integration Events, Common Base Models & Status Enums
+│   ├── eShop.EventBus                         # MassTransit + RabbitMQ Configuration & Serialization Helpers
+│   └── eShop.Shared                           # UnitOfWork, BaseRepository, Result<T>, Middleware & Logging
+│
+└── Services/
+    ├── AuthService/                           # Identity, JWT Authentication & Role Management
+    │   ├── eShop.AuthService.API
+    │   ├── eShop.AuthService.BusinessLogic
+    │   ├── eShop.AuthService.Database
+    │   ├── eShop.AuthService.Models
+    │   └── eShop.AuthService.Tests
+    │
+    ├── CartService/                           # Shopper Basket State & Checkout Initialization
+    │   ├── eShop.CartService.API
+    │   ├── eShop.CartService.BusinessLogic
+    │   ├── eShop.CartService.Database
+    │   ├── eShop.CartService.Models
+    │   └── eShop.CartService.Tests
+    │
+    ├── CustomerService/                       # Customer Profiles & Shipping Address Book
+    │   ├── eShop.CustomerService.API
+    │   ├── eShop.CustomerService.BusinessLogic
+    │   ├── eShop.CustomerService.Database
+    │   ├── eShop.CustomerService.Models
+    │   └── eShop.CustomerService.Tests
+    │
+    ├── InventoryService/                      # Warehouse Stock Tracking & Optimistic Concurrency
+    │   ├── eShop.InventoryService.API
+    │   ├── eShop.InventoryService.BusinessLogic
+    │   ├── eShop.InventoryService.Database
+    │   ├── eShop.InventoryService.Models
+    │   └── eShop.InventoryService.Tests
+    │
+    ├── NotificationService/                   # Event-Driven Background Email/SMS/Alert Worker
+    │   └── eShop.NotificationService.Worker
+    │
+    ├── OrderService/                          # Order Lifecycle & Transactional Outbox Persistence
+    │   ├── eShop.OrderService.API
+    │   ├── eShop.OrderService.BusinessLogic
+    │   ├── eShop.OrderService.Database
+    │   ├── eShop.OrderService.Models
+    │   └── eShop.OrderService.Tests
+    │
+    ├── PaymentService/                        # Payment Processing & Financial Audit Ledger
+    │   ├── eShop.PaymentService.API
+    │   ├── eShop.PaymentService.BusinessLogic
+    │   ├── eShop.PaymentService.Database
+    │   ├── eShop.PaymentService.Models
+    │   └── eShop.PaymentService.Tests
+    │
+    ├── ProductService/                        # Product Catalog, Pricing & Category Management
+    │   ├── eShop.ProductService.API
+    │   ├── eShop.ProductService.BusinessLogic
+    │   ├── eShop.ProductService.Database
+    │   ├── eShop.ProductService.Models
+    │   └── eShop.ProductService.Tests
+    │
+    └── ShippingService/                       # Fulfillment Manifests & Delivery Tracking
+        ├── eShop.ShippingService.API
+        ├── eShop.ShippingService.BusinessLogic
+        ├── eShop.ShippingService.Database
+        ├── eShop.ShippingService.Models
+        └── eShop.ShippingService.Tests
 ```
 
-| Microservice Module | Internal HTTP Port | Internal HTTPS Port | Gateway Entry Route Ingress Path |
+### Standard Microservice Layer Responsibilities
+* **`.API`:** Thin ASP.NET Core HTTP endpoints, request validation, OpenAPI/Swagger metadata, and DI composition root.
+* **`.BusinessLogic`:** Core domain workflows, orchestration services, Dapper repositories, and MassTransit event consumers/publishers.
+* **`.Database`:** Declarative SQL Server Database Project (`.sqlproj`) managing tables, indexes, constraints, and `ROWVERSION` columns.
+* **`.Models`:** Domain entities, request/response DTOs, and database parameter models.
+* **`.Tests`:** Automated unit and behavioral verification suites powered by **xUnit** and **Moq**.
+
+---
+
+## 5. Event-Driven Messaging (RabbitMQ & MassTransit)
+
+Cross-service workflows use **MassTransit over RabbitMQ** to broadcast domain events asynchronously without tight HTTP coupling.
+
+```text
+ [OrderService]
+       │
+ (Saves Outbox Row in eShop_OrderDb)
+       │
+ [OutboxPublisherWorker] ───(Publish)───► [ RabbitMQ Exchange ]
+                                                  │
+                        ┌─────────────────────────┴────────────────────────┐
+                        ▼                                                  ▼
+               [CartService Queue]                             [NotificationService Queue]
+             (Clears Customer Cart)                           (Dispatches Order Confirmation)
+```
+
+### Integration Event Routing Matrix
+
+| Integration Event | Producer Service | Consumer Services | System Side Effect |
+| :--- | :--- | :--- | :--- |
+| **`OrderSubmittedEvent`** | `OrderService` | `CartService`, `NotificationService` | Clears active shopper cart; sends order confirmation alert. |
+| **`OrderPaidEvent`** | `OrderService` | `NotificationService` | Dispatches payment receipt notification. |
+| **`PaymentCompletedEvent`** | `PaymentService` | `OrderService`, `NotificationService`, `ShippingService` | Confirms payment state; initiates fulfillment manifest. |
+| **`InventoryReservedEvent`** | `InventoryService` | `OrderService` | Confirms stock allocation for order progression. |
+| **`InventoryReleasedEvent`** | `InventoryService` | `OrderService`, `NotificationService` | Compensates stock reservation on payment/order cancellation. |
+| **`CustomerRegisteredEvent`** | `CustomerService` | `NotificationService` | Sends onboarding welcome notification. |
+
+### Reliability & Resiliency Guarantees
+* **Incremental Retry Policy:** MassTransit consumers apply incremental retries (`Incremental(3, 5s, 5s)`) to absorb transient SQL locks or brief broker hiccups.
+* **Transactional Outbox Pattern:** `OrderService` writes events to `t_outbox_event` inside the same `IUnitOfWork` SQL transaction as order records. `OutboxPublisherWorker` polls and publishes pending records to guarantee **at-least-once delivery**.
+
+---
+
+## 6. Docker & Local Orchestration Topology
+
+All services follow a predictable **sequential port numbering scheme** so YARP reverse-proxy routes and local debugging stay clean and conflict-free.
+
+```text
+                        Inbound Client Traffic (HTTPS :7000 / HTTP :5000)
+                                               │
+                                               ▼
+                                  ┌─────────────────────────┐
+                                  │   eShop.APIGateway      │
+                                  │   (YARP Reverse Proxy)  │
+                                  └─────────────────────────┘
+                                               │
+        ┌──────────────┬──────────────┬────────┴───────┬──────────────┬──────────────┐
+        ▼              ▼              ▼                ▼              ▼              ▼
+  AuthService    CartService   CustomerService  InventoryService OrderService  Payment/Product/Shipping
+  5010 / 7010    5020 / 7020     5030 / 7030      5040 / 7040    5050 / 7050    5060–5080 / 7060–7080
+```
+
+### Network Port & YARP Gateway Route Matrix
+
+| Service / Gateway | HTTP Port | HTTPS Port | YARP Gateway Ingress Route |
 | :--- | :---: | :---: | :--- |
-| **YARP API Gateway** | **5000** | **7000** | Direct System Entry Face Point `/` |
-| **Auth Service** | **5010** | **7010** | Proxy Route Target Path: `/api/auth/{**catch-all}` |
-| **Cart Service** | **5020** | **7020** | Proxy Route Target Path: `/api/carts/{**catch-all}` |
+| **YARP API Gateway** | `5000` | `7000` | Edge Entry Point `/` |
+| **Auth Service** | `5010` | `7010` | `/api/auth/{**catch-all}` |
+| **Cart Service** | `5020` | `7020` | `/api/carts/{**catch-all}` |
+| **Customer Service** | `5030` | `7030` | `/api/customers/{**catch-all}` |
+| **Inventory Service** | `5040` | `7040` | `/api/inventory/{**catch-all}` |
+| **Order Service** | `5050` | `7050` | `/api/orders/{**catch-all}` |
+| **Payment Service** | `5060` | `7060` | `/api/payments/{**catch-all}` |
+| **Product Service** | `5070` | `7070` | `/api/products/{**catch-all}` |
+| **Shipping Service** | `5080` | `7080` | `/api/shipping/{**catch-all}` |
 
-| Customer Service | 5030 | 7030 | Proxy Route Target Path: /api/customers/{**catch-all} |
-| Inventory Service | 5040 | 7040 | Proxy Route Target Path: /api/inventory/{**catch-all} |
-| Order Service | 5050 | 7050 | Proxy Route Target Path: /api/orders/{**catch-all} |
-| Payment Service | 5060 | 7060 | Proxy Route Target Path: /api/payments/{**catch-all} |
-| Product Service | 5070 | 7070 | Proxy Route Target Path: /api/products/{**catch-all} |
-| Shipping Service | 5080 | 7080 | Proxy Route Target Path: /api/shipping/{**catch-all} |
+### Local Infrastructure via Docker Compose
 
-### Orchestrating with Docker Compose
-
-The complete platform dependencies mesh is orchestrated using `docker-compose.yml` to ensure clean cross-container discovery:
+Start SQL Server 2022 and RabbitMQ locally using `docker-compose.yml`:
 
 ```yaml
-version: '3.8'
-
 services:
   eshop.sqlserver:
-    image: ://microsoft.com
+    image: https://microsoft.com
     container_name: eshop.sqlserver
     environment:
-      - ACCEPT_EULA=Y
-      - MSSQL_SA_PASSWORD=YourSecurePassword123!
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "YourSecurePassword123!"
     ports:
       - "1433:1433"
+    volumes:
+      - eshop_sqlserver_data:/var/opt/mssql
     networks:
       - eshop.mesh
 
@@ -312,29 +455,38 @@ services:
     image: rabbitmq:3-management-alpine
     container_name: eshop.rabbitmq
     ports:
-      - "5672:5672"   # AMQP protocol port
-      - "15672:15672" # Management Dashboard UI port
+      - "5672:5672"   # AMQP Broker Port
+      - "15672:15672" # Management Dashboard UI (guest / guest)
     environment:
-      - RABBITMQ_DEFAULT_USER=guest
-      - RABBITMQ_DEFAULT_PASS=guest
+      RABBITMQ_DEFAULT_USER: "guest"
+      RABBITMQ_DEFAULT_PASS: "guest"
     networks:
       - eshop.mesh
+
+volumes:
+  eshop_sqlserver_data:
 
 networks:
   eshop.mesh:
     driver: bridge
 ```
 
-To initialize your complete database context dependencies, active messaging broker node instances, and logging systems locally, simply run:
+Launch the infrastructure containers from the `Deployment` directory:
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ---
 
-# 7. Deployment Blueprint
+## 7. Docker & Kubernetes (`Deployment/`) Learning Blueprint
 
-### Production Hardening Checklist
-* **Environment Configuration Isolation:** Extract all secrets, API credentials, and SQL server connection strings into environment variables or use safe storage wrappers like Azure Key Vault or Kubernetes Secrets.
-* **Zero-Downtime Deployments:** Run behind an active reverse proxy orchestration layer with continuous health checks (`/healthz` endpoints mapping active DB contexts) to prevent traffic drops during rollout phases.
-* **Connection Multiplexing Tuning:** Increase internal HTTP pool allowances and Dapper query command timeouts inside production initialization variables to accommodate high volume spikes cleanly.
+The **`Deployment/`** folder houses the containerization and orchestration manifests for running `eShop` locally via **Docker Compose** or in a **Kubernetes** cluster (Docker Desktop K8s / Minikube / AKS):
+
+### Stage 1: Docker & Docker Compose (Local Multi-Container Mesh)
+* **Multi-Stage Dockerfiles:** Builds lean ASP.NET Core runtime images for `eShop.APIGateway`, all 8 `.API` services, and `eShop.NotificationService.Worker`.
+* **Container Networking:** Connects all services, SQL Server, and RabbitMQ over a dedicated `eshop.mesh` bridge network using container DNS names instead of `localhost`.
+
+### Stage 2: Kubernetes (`k8s`) Cluster Orchestration
+* **Deployments & Services:** Runs stateless microservice pods behind internal `ClusterIP` services, exposing only `eShop.APIGateway` externally via `LoadBalancer` / `Ingress`.
+* **Configuration & Secrets:** Injects connection strings, JWT signing keys, and RabbitMQ credentials cleanly via Kubernetes `ConfigMap` and `Secret` manifests.
+* **Self-Healing & Scaling:** Uses `/healthz` liveness/readiness probes for automatic pod restarts and supports horizontal replica scaling (`kubectl scale deployment order-service --replicas=3`) with `ROWVERSION` concurrency safety.
